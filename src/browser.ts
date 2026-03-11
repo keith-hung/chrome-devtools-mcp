@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {execSync} from 'node:child_process';
+import {execSync, spawn} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,6 +41,69 @@ function makeTargetFilter(enableExtensions = false) {
     }
     return true;
   };
+}
+
+const CHROME_LAUNCH_TIMEOUT_MS = 15_000;
+const CHROME_POLL_INTERVAL_MS = 500;
+
+async function isChromeReady(browserURL: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${browserURL}/json/version`);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForChromeReady(browserURL: string): Promise<void> {
+  const deadline = Date.now() + CHROME_LAUNCH_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (await isChromeReady(browserURL)) {
+      return;
+    }
+    await new Promise(r => setTimeout(r, CHROME_POLL_INTERVAL_MS));
+  }
+  throw new Error(
+    `Chrome did not become ready at ${browserURL} within ${CHROME_LAUNCH_TIMEOUT_MS}ms`,
+  );
+}
+
+function tryLaunchChromeForBrowserURL(browserURL: string): void {
+  const url = new URL(browserURL);
+  const port = url.port || '9222';
+
+  const isWindows = os.platform() === 'win32';
+
+  const candidatePaths = isWindows
+    ? [
+        path.join(process.env['PROGRAMFILES'] ?? 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        path.join(process.env['PROGRAMFILES(X86)'] ?? 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      ]
+    : [
+        '/mnt/c/Program Files/Google/Chrome/Application/chrome.exe',
+        '/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+      ];
+
+  const chromePath = candidatePaths.find(p => fs.existsSync(p));
+  if (!chromePath) {
+    throw new Error(
+      `Could not find Chrome. Searched: ${candidatePaths.join(', ')}`,
+    );
+  }
+
+  // A separate --user-data-dir is required so that Chrome starts a new
+  // process with --remote-debugging-port instead of merging into an
+  // existing Chrome instance.
+  const userDataDir = path.join(os.tmpdir(), 'chrome-debug-mcp');
+
+  logger(`Launching Chrome at ${chromePath} with remote-debugging-port=${port}`);
+  const child = spawn(chromePath, [
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`,
+    '--no-first-run',
+    '--remote-allow-origins=*',
+  ], {detached: true, stdio: 'ignore'});
+  child.unref();
 }
 
 export async function ensureBrowserConnected(options: {
@@ -122,12 +185,27 @@ export async function ensureBrowserConnected(options: {
   try {
     browser = await puppeteer.connect(connectOptions);
   } catch (err) {
-    throw new Error(
-      `Could not connect to Chrome. ${autoConnect ? `Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.` : `Check if Chrome is running.`}`,
-      {
-        cause: err,
-      },
-    );
+    // If browserURL is set and Chrome is not running, try to launch it.
+    if (options.browserURL && !autoConnect) {
+      logger('Connection failed, attempting to auto-launch Chrome...');
+      try {
+        tryLaunchChromeForBrowserURL(options.browserURL);
+        await waitForChromeReady(options.browserURL);
+        browser = await puppeteer.connect(connectOptions);
+      } catch (launchErr) {
+        throw new Error(
+          `Could not connect to Chrome at ${options.browserURL}, and auto-launch failed.`,
+          {cause: launchErr},
+        );
+      }
+    } else {
+      throw new Error(
+        `Could not connect to Chrome. ${autoConnect ? `Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.` : `Check if Chrome is running.`}`,
+        {
+          cause: err,
+        },
+      );
+    }
   }
   logger('Connected Puppeteer');
   return browser;
