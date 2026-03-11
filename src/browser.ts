@@ -49,6 +49,8 @@ const CHROME_POLL_INTERVAL_MS = 500;
 async function isChromeReady(browserURL: string): Promise<boolean> {
   try {
     const response = await fetch(`${browserURL}/json/version`);
+    // Consume the response body to avoid connection leaks.
+    await response.body?.cancel();
     return response.ok;
   } catch {
     return false;
