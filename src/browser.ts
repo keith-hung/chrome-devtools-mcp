@@ -195,8 +195,15 @@ export async function ensureBrowserConnected(options: {
         await waitForChromeReady(options.browserURL);
         browser = await puppeteer.connect(connectOptions);
       } catch (launchErr) {
+        const userDataDir = path.join(os.tmpdir(), 'chrome-debug-mcp');
+        const lockFile = path.join(userDataDir, 'SingletonLock');
+        const hasLock = fs.existsSync(lockFile);
+        const hint = hasLock
+          ? ` A lock file exists at "${lockFile}", which may indicate a previous Chrome session did not shut down cleanly. ` +
+            `Either close the existing Chrome instance using this profile, or delete the lock file and retry.`
+          : '';
         throw new Error(
-          `Could not connect to Chrome at ${options.browserURL}, and auto-launch failed.`,
+          `Could not connect to Chrome at ${options.browserURL}, and auto-launch failed.${hint}`,
           {cause: launchErr},
         );
       }
